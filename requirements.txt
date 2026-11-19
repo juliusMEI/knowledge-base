@@ -1,0 +1,29 @@
+# 运行时依赖（已在 conda 环境 kb-rag 中验证）
+# 安装：python -m pip install -r requirements.txt
+flask>=3.0,<4
+numpy>=1.26,<3
+jieba>=0.42,<1
+# LLM 调用直接用 requests（OpenAI 兼容协议），不依赖 openai SDK：
+# 少一个版本约束，也不会因为 SDK 升级而改代码
+requests>=2.28
+
+# 向量索引：缺失时自动退化为 numpy 精确检索（小库可用，大库变慢）
+faiss-cpu>=1.8,<2
+
+# 嵌入模型：缺失时只能 BM25 关键词检索
+torch>=2.0
+sentence-transformers>=3.0
+
+# API Key 加密（缺失则以明文存储并在界面告警）
+cryptography>=42
+
+# PDF：默认走 MinerU 云端（只用 requests），这里装了 pypdf 作为：
+#   1) auto 模式下的兜底解析；2) 读取页数判断能否走免 token 通道
+pypdf>=4.0
+
+# 可选
+#
+# PostgreSQL 后端（默认不需要：没有 PG 时自动用本地磁盘 SQLite）
+# 需要时安装其一，然后设 KB_STORE=postgres / KB_PG_DSN=postgresql://...
+# psycopg[binary]>=3.1
+# psycopg2-binary>=2.9

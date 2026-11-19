@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "knowledge-base"
+version = "1.0.0"
+description = "多知识库 RAG 检索系统（L1 单机可用 / 预留企业级扩展点）"
+requires-python = ">=3.10"
+dependencies = [
+    "flask>=3.0,<4",
+    "numpy>=1.26,<3",
+    "sentence-transformers>=3.0,<7",
+    "faiss-cpu>=1.8,<2",
+    "jieba>=0.42,<1",
+    "requests>=2.28",
+    "pypdf>=4.0",
+]
+
+[project.optional-dependencies]
+# L2 及以后才会用到，L1 不安装
+llm = ["openai>=1.30,<2"]
+pg = ["psycopg[binary]>=3.1,<4"]
+
+[tool.setuptools]
+packages = ["src", "src.core", "src.core.repo", "src.index", "src.ingest", "src.service", "src.web"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
