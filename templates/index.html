@@ -398,6 +398,7 @@
         <option value="pref">偏好</option>
         <option value="term">术语</option>
         <option value="qa">问答</option>
+        <option value="skill">方法</option>
       </select>
       <input id="memNew" placeholder="手动添加一条记忆，例如：我们的数据库统一用 PostgreSQL 15" style="flex:1">
       <select id="memNewType" style="width:110px">
@@ -1908,7 +1909,7 @@ async function reviewMem(memId, action){
     loadMemories();
   }catch(e){ toast('操作失败：'+e.message); }
 }
-function typeText(t){ return ({fact:'事实',pref:'偏好',term:'术语',qa:'问答'})[t]||t; }
+function typeText(t){ return ({fact:'事实',pref:'偏好',term:'术语',qa:'问答',skill:'方法'})[t]||t; }
 function statusText2(s){ return ({pending:'待审核',approved:'已通过',rejected:'已拒绝',stale:'已过期'})[s]||s; }
 
 /* ---------------- 设置 ---------------- */

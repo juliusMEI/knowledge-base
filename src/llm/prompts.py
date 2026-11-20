@@ -14,7 +14,7 @@ from src.core import db, log
 
 logger = log.get("llm.prompts")
 
-PROMPT_VERSION = "2026-11-18.1"
+PROMPT_VERSION = "2026-11-20.1"
 
 # ---------- 回答 ----------
 SYSTEM_ANSWER = """你是企业知识库的问答助手。你只能依据用户消息里 <documents> 标签内的资料回答。
@@ -51,6 +51,22 @@ MEMORY_SYSTEM = """你负责从对话中抽取值得长期记住的信息，供�
 从陈述里推测的给 0.6 以下；含糊的不要输出。
 """
 
+SKILL_EXTRACT_SYSTEM = """你负责从"失败→修正"证据对里抽取可长期复用的方法卡。
+
+输入是若干组证据（每项带 pair_index）：failed 是用户给出负反馈的轮次，
+retry 是其后的修正轮次。你要判断这里面有没有值得沉淀成方法的做法。
+
+宁缺毋滥，只输出满足以下条件的方法：
+- 可复用：换一个同类任务还能用，不是某一次任务的偶然结论；
+- 有依据：步骤只能来自证据对里能看出的内容，不要编造；
+- 失败驱动：优先来自"失败后修正"的做法，普适常识不要输出。
+
+严格输出 JSON 数组，不要 Markdown 代码块，不要解释。每项格式：
+{"title":"方法的一句话标题","applies_when":"什么场景下适用（不要写死某次任务）","method":["步骤1","步骤2"],"validation":"怎么确认做对了","failure_signals":"什么现象说明这个方法失效","key":"用于去重的短标识","pair_index":0,"confidence":0.0~1.0}
+
+没有值得记的就输出 []。confidence：证据清晰的给 0.7 左右；推测成分多的给 0.5 以下。
+"""
+
 ANSWER_USER_TEMPLATE = """<documents>
 {documents}
 </documents>
@@ -72,6 +88,7 @@ DEFAULTS: Dict[str, str] = {
     "system_answer": SYSTEM_ANSWER,
     "condense": CONDENSE_SYSTEM,
     "memory_extract": MEMORY_SYSTEM,
+    "skill_extract": SKILL_EXTRACT_SYSTEM,
     "answer_user": ANSWER_USER_TEMPLATE,
 }
 

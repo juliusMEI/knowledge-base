@@ -189,6 +189,14 @@ def create_app() -> Flask:
     except Exception:
         logger.exception("启动清理僵尸任务失败（不影响启动）")
 
+    # 记忆心跳：定时兜底做衰减与方法卡抽取（对话钩子覆盖不到的低频动作）。
+    # daemon 线程 + 单轮异常隔离，挂了也不影响主服务；开关/周期实时读设置。
+    try:
+        from src.memory.heartbeat import MemoryHeartbeat
+        MemoryHeartbeat.instance().start()
+    except Exception:
+        logger.exception("记忆心跳启动失败（不影响启动）")
+
     # ---------------- 错误处理 ----------------
     @app.errorhandler(KBError)
     def handle_kb_error(exc: KBError):

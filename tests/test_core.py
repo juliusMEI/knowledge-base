@@ -302,6 +302,130 @@ def test_memory_promotion_conservative_paths():
     assert m6["review_status"] == "pending", "升格开关关闭时应保持 pending"
 
 
+def test_skill_memory_type():
+    """skill 方法卡：默认 pending；relevant 要求词面重合，不常驻。"""
+    _temp_db()
+    from src.memory.stable import MemoryRepo
+    repo = MemoryRepo()
+    m = repo.upsert(mem_type="skill", confidence=0.6, key="empty-result-check",
+                    content="【方法】检索为空先查文档状态\n适用：混合检索返回 0 条但文档存在\n"
+                            "步骤：先查文档状态是否就绪；再查分词命中\n验证：复检后能召回到该文档\n"
+                            "失效信号：文档确实缺失")
+    assert m["review_status"] == "pending"
+
+    # 无词面重合 → 不注入（skill 不常驻上下文）
+    assert repo.relevant("Redis 持久化配置", limit=5) == []
+    # 有词面重合 → 进入候选（仍需 approved 才可见，relevant 只取 approved）
+    repo.review(m["mem_id"], "approve")
+    hits = repo.relevant("检索返回0条 文档状态 怎么办", limit=5)
+    assert hits and hits[0]["mem_type"] == "skill"
+
+
+class _FakeRouter:
+    """测试用假 router：只实现 extract_skill_cards 用到的两个方法。"""
+
+    def __init__(self, payload=None, exc=None):
+        self._payload = payload
+        self._exc = exc
+        self.calls = 0
+
+    def config(self):
+        class _C:
+            @staticmethod
+            def ready():
+                return True
+        return _C()
+
+    def complete(self, msgs, scene=None, **kw):
+        self.calls += 1
+        if self._exc:
+            raise self._exc
+        class _R:
+            text = json.dumps(self._payload, ensure_ascii=False)
+        return _R()
+
+
+def test_find_retry_pairs():
+    """负反馈→修正证据对检测：同会话有后续才算对；checkpoint 过滤。"""
+    _temp_db()
+    from src.memory.procedural import TraceRepo
+    from src.memory.skills import find_retry_pairs
+    repo = TraceRepo()
+
+    t1 = repo.save(raw_query="怎么配置多实例", conv_id="c_skill1", kb_ids="kb1")
+    repo.feedback(t1, -1)
+    t2 = repo.save(raw_query="多实例 定时任务 怎么配置", conv_id="c_skill1", kb_ids="kb1")
+    # c_skill1：t1 负反馈 + t2 无反馈 → 一组证据对
+    t3 = repo.save(raw_query="无人后续的问题", conv_id="c_skill2", kb_ids="kb1")
+    repo.feedback(t3, -1)
+    # c_skill2：负反馈后无后续 → 不构成证据对
+
+    pairs, max_id = find_retry_pairs(checkpoint=0)
+    assert len(pairs) == 1
+    assert pairs[0]["failed"]["trace_id"] == t1
+    assert pairs[0]["retry"]["trace_id"] == t2
+    assert pairs[0]["conv_id"] == "c_skill1"
+    assert max_id > 0
+
+    # checkpoint 推进后不再重复扫描
+    pairs2, _ = find_retry_pairs(checkpoint=max_id)
+    assert pairs2 == []
+
+
+def test_scan_skill_cards_lifecycle():
+    """方法卡完整链路：抽取写入 pending → checkpoint 推进 → 幂等；LLM 失败不推进。"""
+    _temp_db()
+    from src.core.settings_store import SettingsStore
+    from src.memory.procedural import TraceRepo
+    from src.memory.skills import CHECKPOINT_KEY, scan_skill_cards
+    from src.memory.stable import MemoryRepo
+
+    repo = TraceRepo()
+    t1 = repo.save(raw_query="怎么配置多实例", conv_id="c_scan1", kb_ids="kb1")
+    repo.feedback(t1, -1)
+    repo.save(raw_query="多实例 定时任务 怎么配置", conv_id="c_scan1", kb_ids="kb1")
+
+    payload = [{"title": "检索空结果先查文档状态", "applies_when": "检索返回 0 条",
+                "method": ["查文档状态", "查分词命中"], "validation": "复检有召回",
+                "failure_signals": "文档确实缺失", "key": "empty-check",
+                "pair_index": 0, "confidence": 0.7}]
+    r = scan_skill_cards(router=_FakeRouter(payload))
+    assert r["cards"] == 1
+    assert r["checkpoint"] == int(SettingsStore().get(CHECKPOINT_KEY, 0))
+
+    mem = MemoryRepo().list(mem_type="skill")
+    assert len(mem) == 1 and mem[0]["review_status"] == "pending"
+    assert "【方法】检索空结果先查文档状态" in mem[0]["content"]
+    assert mem[0]["source_trace"] == t1
+
+    # checkpoint 已推进：再扫无新证据对，不再调 LLM
+    fake = _FakeRouter(payload)
+    r2 = scan_skill_cards(router=fake)
+    assert r2["pairs"] == 0 and fake.calls == 0
+
+    # LLM 失败：不推进 checkpoint，等下轮重试
+    SettingsStore().set(CHECKPOINT_KEY, 0)
+    r3 = scan_skill_cards(router=_FakeRouter(exc=RuntimeError("upstream down")))
+    assert r3.get("deferred") is True
+    assert int(SettingsStore().get(CHECKPOINT_KEY, 0)) == 0
+
+
+def test_heartbeat_tick():
+    """心跳单轮：默认执行衰减与扫描；开关关闭时跳过；不抛异常。"""
+    _temp_db()
+    from src.core.settings_store import SettingsStore
+    from src.memory.heartbeat import MemoryHeartbeat
+
+    hb = MemoryHeartbeat.instance()
+    out = hb.tick()
+    assert "decay" in out and "skills" in out
+
+    SettingsStore().set("memory.heartbeat_enabled", False)
+    out2 = hb.tick()
+    assert out2.get("skipped") == "disabled"
+    SettingsStore().set("memory.heartbeat_enabled", True)
+
+
 def test_conversation_turns():
     _temp_db()
     from src.memory.working import ConversationRepo

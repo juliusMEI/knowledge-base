@@ -15,6 +15,9 @@
    approved（`memory.promote_on_repeat` 可关）——同一个偏好在不同会话
    独立出现，本身就是可信度证据。计数只认 conv_id 维度，同会话反复
    抽取不算；被否决的条目不因此复活。
+6. **方法卡（skill）按场景召回**。skill 类型存结构化方法卡文本（见
+   skills.py），relevant() 要求与问题有词面重合才注入——方法卡不常驻
+   上下文，避免挤占资料预算。
 """
 from __future__ import annotations
 
@@ -28,7 +31,7 @@ from src.core.repo import Repo, new_id
 
 logger = log.get("memory.stable")
 
-VALID_TYPES = {"fact", "pref", "term", "qa"}
+VALID_TYPES = {"fact", "pref", "term", "qa", "skill"}
 VALID_STATUS = {"pending", "approved", "rejected", "stale"}
 
 # 明确表达"请记住"的句式：这类给高置信度
@@ -251,7 +254,8 @@ class MemoryRepo(Repo):
             score = overlap * 1.0 + float(r["confidence"]) * 0.6 \
                 + min(int(r["use_count"] or 0), 10) * 0.02
             # 偏好类与问题无关时也不该常驻上下文
-            if overlap == 0 and r["mem_type"] in ("fact", "qa"):
+            # （skill 方法卡同理：按适用场景匹配，不常驻、不硬塞）
+            if overlap == 0 and r["mem_type"] in ("fact", "qa", "skill"):
                 continue
             scored.append((score, dict(r)))
         scored.sort(key=lambda x: -x[0])

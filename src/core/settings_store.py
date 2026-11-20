@@ -92,6 +92,9 @@ DEFAULTS: Dict[str, Any] = {
     "memory.auto_approve_threshold": 0.85,
     # 跨会话重复升格：pending 记忆出现第 2 个独立会话来源时自动转 approved
     "memory.promote_on_repeat": True,
+    # 心跳线程（定时兜底：衰减 + 方法卡抽取）。改周期/开关不用重启
+    "memory.heartbeat_enabled": True,
+    "memory.heartbeat_minutes": 30,
     "memory.inject_top": 6,
     "memory.decay_days": 90,
 }
