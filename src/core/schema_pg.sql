@@ -269,6 +269,8 @@ CREATE TABLE IF NOT EXISTS memories (
     confidence    DOUBLE PRECISION NOT NULL DEFAULT 0.5,
     review_status TEXT NOT NULL DEFAULT 'pending',
     source_trace  TEXT,
+    source_count  INTEGER NOT NULL DEFAULT 1,  -- 独立会话来源数（跨会话重复升格）
+    evidence_json TEXT,                        -- [{"conv_id","trace_id"}] 累积证据，封顶 30 条
     use_count     INTEGER NOT NULL DEFAULT 1,
     last_used_at  TEXT,
     expires_at    TEXT,

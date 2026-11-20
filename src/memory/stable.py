@@ -11,6 +11,10 @@
 4. **会衰减**。90 天没被用过的记忆，置信度乘 0.9；跌破 0.3 变 `stale`
    并退出检索。人的记忆会淡，系统的也应该——否则三年后还在用
    "当时用的是 JDK 8"回答"现在用什么版本"。
+5. **跨会话重复可升格**。pending 记忆出现第 2 个独立会话来源时自动转
+   approved（`memory.promote_on_repeat` 可关）——同一个偏好在不同会话
+   独立出现，本身就是可信度证据。计数只认 conv_id 维度，同会话反复
+   抽取不算；被否决的条目不因此复活。
 """
 from __future__ import annotations
 
@@ -44,15 +48,54 @@ def normalize_key(text: str, key: str = "") -> str:
     return base[:120]
 
 
+# 证据列表封顶：够追溯即可，不陪跑长尾
+_EVIDENCE_CAP = 30
+
+
+def _merge_evidence(existing_json: Optional[str], conv_id: str,
+                    trace_id: str) -> Tuple[Optional[str], int]:
+    """把本次来源并进证据列表。返回 (新 evidence_json, source_count 增量)。
+
+    计数规则（宁紧勿松）：
+    * conv_id 为空（脚本调用、无会话上下文）→ 不计数；
+    * conv_id 已在证据里（同一会话重复抽取）→ 不计数；
+    * 证据列表原本为空（新条目创建时没记会话，或老库迁移行）→ 首次出现
+      的会话**不计数**——它可能就是当初的来源，没有证据就不猜；
+    * 其余情况 +1。
+    """
+    if not conv_id:
+        return existing_json, 0
+    try:
+        ev = json.loads(existing_json) if existing_json else []
+        if not isinstance(ev, list):
+            ev = []
+    except (json.JSONDecodeError, TypeError):
+        ev = []
+    if any(isinstance(e, dict) and e.get("conv_id") == conv_id for e in ev):
+        return existing_json, 0
+    increment = 1 if ev else 0
+    ev.append({"conv_id": conv_id, "trace_id": trace_id or ""})
+    if len(ev) > _EVIDENCE_CAP:
+        ev = ev[-_EVIDENCE_CAP:]
+    return json.dumps(ev, ensure_ascii=False), increment
+
+
 class MemoryRepo(Repo):
     table = "memories"
 
     # ---------------- 写 ----------------
     def upsert(self, *, mem_type: str, content: str, key: str = "",
                confidence: float = 0.6, kb_scope: str = "",
-               source_trace: str = "", review_status: Optional[str] = None,
+               source_trace: str = "", conv_id: str = "",
+               review_status: Optional[str] = None,
                auto_threshold: Optional[float] = None) -> Dict[str, Any]:
-        """写入一条记忆。同 type + key_norm 存在时合并，不新增。"""
+        """写入一条记忆。同 type + key_norm 存在时合并，不新增。
+
+        跨会话重复升格：合并时按**独立会话来源**计数（conv_id 维度），
+        pending 条目出现第 2 个独立来源时自动升格 approved——对应
+        "同一个偏好/事实在多个会话独立出现"这条升格通道。被否决的条目
+        不会因此复活，升格开关可配（memory.promote_on_repeat）。
+        """
         if mem_type not in VALID_TYPES:
             raise ValueError(f"非法记忆类型: {mem_type}")
         content = (content or "").strip()
@@ -84,20 +127,36 @@ class MemoryRepo(Repo):
                 status = review_status
             elif review_status == "approved" and status == "pending":
                 status = "approved"
+            # 跨会话重复升格：独立会话来源 ≥2 的 pending 自动放行
+            evidence_json, inc = _merge_evidence(
+                existing.get("evidence_json"), conv_id, source_trace)
+            source_count = int(existing.get("source_count") or 1) + inc
+            if (status == "pending" and source_count >= 2
+                    and bool(self._setting("memory.promote_on_repeat", True))):
+                status = "approved"
+                new_conf = min(round(new_conf + 0.15, 4), 0.95)
+                logger.info("记忆跨会话重复升格 mem=%s 来源数=%s",
+                            existing.get("mem_id"), source_count)
             db.execute(
                 "UPDATE memories SET content=?, confidence=?, review_status=?, "
+                "source_count=?, evidence_json=?, "
                 "use_count=use_count+1, updated_at=? WHERE id=?",
-                (new_content, new_conf, status, now, existing["id"]))
+                (new_content, new_conf, status, source_count, evidence_json,
+                 now, existing["id"]))
             return self.get(existing["mem_id"]) or {}
 
         mem_id = new_id("m_")
+        evidence_json = json.dumps(
+            [{"conv_id": conv_id, "trace_id": source_trace or ""}],
+            ensure_ascii=False) if conv_id else None
         db.execute(
             "INSERT INTO memories (tenant_id, mem_id, mem_type, content, key_norm, "
-            "kb_scope, confidence, review_status, source_trace, use_count, "
-            "last_used_at, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "kb_scope, confidence, review_status, source_trace, source_count, "
+            "evidence_json, use_count, last_used_at, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (self.tenant_id, mem_id, mem_type, content, key_norm, kb_scope,
-             conf, review_status, source_trace or None, 1, now, now, now))
+             conf, review_status, source_trace or None, 1, evidence_json,
+             1, now, now, now))
         return self.get(mem_id) or {}
 
     def _find_by_key(self, mem_type: str, key_norm: str) -> Optional[Dict[str, Any]]:
@@ -316,9 +375,13 @@ def extract_by_llm(question: str, answer: str, router=None
 
 
 def consolidate(question: str, answer: str, *, kb_scope: str = "",
-                source_trace: str = "", use_llm: bool = True,
+                source_trace: str = "", conv_id: str = "", use_llm: bool = True,
                 tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    """一次问答结束后巩固记忆。返回实际写入/合并的条目。"""
+    """一次问答结束后巩固记忆。返回实际写入/合并的条目。
+
+    conv_id 用于跨会话重复升格：同一条记忆在 ≥2 个独立会话被抽出时，
+    pending 自动转 approved。
+    """
     from src.core.settings_store import SettingsStore
     store = SettingsStore(tenant_id)
     if not bool(store.get("memory.enabled", True)):
@@ -339,7 +402,7 @@ def consolidate(question: str, answer: str, *, kb_scope: str = "",
             saved.append(repo.upsert(
                 mem_type=c["type"], content=c["content"], key=c.get("key", ""),
                 confidence=c["confidence"], kb_scope=kb_scope,
-                source_trace=source_trace))
+                source_trace=source_trace, conv_id=conv_id))
         except Exception as exc:
             logger.warning("记忆写入失败: %s", exc)
     if saved:

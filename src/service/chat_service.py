@@ -533,8 +533,8 @@ class ChatService:
                       kb_scope: str, trace_id: str, llm_ok: bool) -> None:
         try:
             saved = consolidate(question, answer, kb_scope=kb_scope,
-                                source_trace=trace_id, use_llm=llm_ok,
-                                tenant_id=self.tenant)
+                                source_trace=trace_id, conv_id=conv_id,
+                                use_llm=llm_ok, tenant_id=self.tenant)
             if saved:
                 logger.info("本轮巩固记忆 %s 条", len(saved))
         except Exception as exc:

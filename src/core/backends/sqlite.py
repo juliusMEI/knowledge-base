@@ -17,7 +17,7 @@ from src.core.backends.base import BackendUnavailable, Result, utcnow
 _SCHEMA_FILE = Path(__file__).resolve().parent.parent / "schema.sql"
 _local = threading.local()
 
-CURRENT_VERSION = 6
+CURRENT_VERSION = 7
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -54,6 +54,21 @@ def _migrate_v6(conn: sqlite3.Connection) -> None:
     if not _has_column(conn, "users", "password_hash"):
         conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT "
                      "NOT NULL DEFAULT ''")
+
+
+def _migrate_v7(conn: sqlite3.Connection) -> None:
+    """v7：memories 增加跨会话重复升格所需的计数与证据列。
+
+    * source_count：独立会话来源数。老库统一从 1 起算（至少有一个来源）。
+    * evidence_json：累积的 {conv_id, trace_id} 证据，供"是否新会话来源"
+      判定与事后追溯。老库为 NULL，语义等同"来源未知"，见 stable.py 的
+      合并规则（未知来源的首次出现不计数，宁紧勿松）。
+    """
+    if not _has_column(conn, "memories", "source_count"):
+        conn.execute("ALTER TABLE memories ADD COLUMN source_count INTEGER "
+                     "NOT NULL DEFAULT 1")
+    if not _has_column(conn, "memories", "evidence_json"):
+        conn.execute("ALTER TABLE memories ADD COLUMN evidence_json TEXT")
 
 
 def _migrate_v5(conn: sqlite3.Connection) -> None:
@@ -148,6 +163,8 @@ CREATE INDEX IF NOT EXISTS idx_eval_run_set ON eval_runs(tenant_id, set_id, crea
     5: [_migrate_v5],
     # v6: 登录鉴权 —— users.password_hash
     6: [_migrate_v6],
+    # v7: 稳定记忆跨会话重复升格 —— memories.source_count / evidence_json
+    7: [_migrate_v7],
 }
 
 

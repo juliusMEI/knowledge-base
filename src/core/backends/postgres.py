@@ -26,7 +26,7 @@ from src.core.backends.base import BackendUnavailable, Result, utcnow
 _SCHEMA_FILE = Path(__file__).resolve().parent.parent / "schema_pg.sql"
 _local = threading.local()
 
-CURRENT_VERSION = 6
+CURRENT_VERSION = 7
 # 差量迁移按版本追加。PG 支持 ADD COLUMN IF NOT EXISTS，天然幂等。
 MIGRATIONS_PG: Dict[int, List[str]] = {
     4: [stmt.strip() for stmt in """
@@ -85,6 +85,12 @@ CREATE INDEX IF NOT EXISTS idx_eval_run_set ON eval_runs(tenant_id, set_id, crea
     6: [
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash "
         "TEXT NOT NULL DEFAULT ''",
+    ],
+    # v7: 稳定记忆跨会话重复升格 —— memories.source_count / evidence_json
+    7: [
+        "ALTER TABLE memories ADD COLUMN IF NOT EXISTS source_count "
+        "INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE memories ADD COLUMN IF NOT EXISTS evidence_json TEXT",
     ],
 }
 

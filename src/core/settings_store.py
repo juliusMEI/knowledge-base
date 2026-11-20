@@ -90,6 +90,8 @@ DEFAULTS: Dict[str, Any] = {
     "memory.extract_enabled": True,
     # >= 该置信度自动通过审核；低于则进 pending 人工确认
     "memory.auto_approve_threshold": 0.85,
+    # 跨会话重复升格：pending 记忆出现第 2 个独立会话来源时自动转 approved
+    "memory.promote_on_repeat": True,
     "memory.inject_top": 6,
     "memory.decay_days": 90,
 }

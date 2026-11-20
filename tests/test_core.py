@@ -230,6 +230,78 @@ def test_memory_decay():
     assert repo.get(m["mem_id"])["confidence"] < 0.9
 
 
+def test_memory_cross_session_promotion():
+    """跨会话重复升格：第 2 个独立会话来源触发 pending→approved。"""
+    _temp_db()
+    import json as _json
+    from src.memory.stable import MemoryRepo
+    repo = MemoryRepo()
+
+    # 会话 A 首次抽取：pending，来源数 1
+    a = repo.upsert(mem_type="pref", content="回答要附上检查结论",
+                    confidence=0.6, conv_id="c_aaa", source_trace="t_1")
+    assert a["review_status"] == "pending"
+    assert a["source_count"] == 1
+
+    # 同一会话 A 再次抽取：不计数、不升格
+    b = repo.upsert(mem_type="pref", content="回答要附上检查结论",
+                    confidence=0.6, conv_id="c_aaa", source_trace="t_2")
+    assert b["source_count"] == 1
+    assert b["review_status"] == "pending"
+
+    # 不同会话 B：来源数 2 → 自动升格，置信度提升
+    c = repo.upsert(mem_type="pref", content="回答要附上检查结论",
+                    confidence=0.6, conv_id="c_bbb", source_trace="t_3")
+    assert c["source_count"] == 2
+    assert c["review_status"] == "approved"
+    assert c["confidence"] > 0.6
+    ev = _json.loads(c["evidence_json"])
+    assert [e["conv_id"] for e in ev] == ["c_aaa", "c_bbb"], \
+        "创建会话插入时记录，合并时追加新会话"
+
+    # 升格后参与检索
+    hits = repo.relevant("回答要附上什么", limit=5)
+    assert hits and hits[0]["mem_id"] == a["mem_id"]
+
+
+def test_memory_promotion_conservative_paths():
+    """保守路径：老库未知来源首次出现不计数；否决不复活；开关可关。"""
+    _temp_db()
+    from src.memory.stable import MemoryRepo
+    repo = MemoryRepo()
+
+    # 模拟老库行：创建时不带会话信息（evidence 为 NULL）
+    m = repo.upsert(mem_type="fact", content="我们在用 MySQL 8",
+                    confidence=0.6)
+    assert m["evidence_json"] is None
+    # 未知来源的首次出现（会话 A）：不计数——它可能就是当初的来源
+    m2 = repo.upsert(mem_type="fact", content="我们在用 MySQL 8",
+                     confidence=0.6, conv_id="c_legacy_a", source_trace="t_1")
+    assert m2["source_count"] == 1
+    assert m2["review_status"] == "pending"
+    # 第二个会话 B：计数 → 2 → 升格
+    m3 = repo.upsert(mem_type="fact", content="我们在用 MySQL 8",
+                     confidence=0.6, conv_id="c_legacy_b", source_trace="t_2")
+    assert m3["source_count"] == 2
+    assert m3["review_status"] == "approved"
+
+    # 否决后即使新会话来源再次出现也不复活
+    repo.review(m["mem_id"], "reject")
+    m4 = repo.upsert(mem_type="fact", content="我们在用 MySQL 8",
+                     confidence=0.9, conv_id="c_new_c", source_trace="t_3")
+    assert m4["review_status"] == "rejected"
+
+    # 开关关闭时不升格
+    m5 = repo.upsert(mem_type="fact", content="部署统一用 Docker",
+                     confidence=0.6, conv_id="c_x1")
+    repo._setting = lambda key, default: (
+        False if key == "memory.promote_on_repeat" else default)
+    m6 = repo.upsert(mem_type="fact", content="部署统一用 Docker",
+                     confidence=0.6, conv_id="c_x2")
+    assert m6["source_count"] == 2
+    assert m6["review_status"] == "pending", "升格开关关闭时应保持 pending"
+
+
 def test_conversation_turns():
     _temp_db()
     from src.memory.working import ConversationRepo
