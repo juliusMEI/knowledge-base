@@ -147,7 +147,7 @@ class Settings:
     # 生产部署务必用 KB_ADMIN_PASSWORD / KB_SECRET_KEY 覆盖默认值。
     auth_enabled: bool = True            # 关掉后所有接口裸奔，仅本地调试用
     admin_username: str = "admin"
-    admin_password: str = "***REMOVED***"     # 默认管理员密码，首次启动写入
+    admin_password: str = ""             # 留空则首次创建 admin 时随机生成并打印到启动日志
     token_ttl_hours: int = 12            # token 有效期（小时）
     allowed_ext: List[str] = field(
         default_factory=lambda: [".md", ".markdown", ".txt", ".json", ".pdf"]

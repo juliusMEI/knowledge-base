@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 from functools import wraps
 from typing import Any, Callable, Dict, Optional
@@ -148,11 +149,33 @@ def public_user(user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ---------- 初始化默认管理员 ----------
+logger = logging.getLogger("kb.auth")
+
+
+def _resolve_initial_password() -> str:
+    """初始管理员密码：优先 KB_ADMIN_PASSWORD；未配置则随机生成并打印到日志。
+
+    随机密码只在两种时机生成：admin 不存在需要创建、或 admin 存在但密码
+    哈希为空（老库升级）。之后 admin 已有哈希就不再动，不会每次重启重置。
+    公开仓库不能内置默认密码——任何人都能看到的"初始密码"等于没有密码。
+    """
+    pw = (settings.admin_password or "").strip()
+    if pw:
+        return pw
+    import secrets
+    pw = secrets.token_urlsafe(9)
+    logger.warning(
+        "未配置 KB_ADMIN_PASSWORD，已为管理员 %s 随机生成初始密码：%s "
+        "（请尽快登录修改；本提示只在创建/重置时打印一次）",
+        settings.admin_username, pw)
+    return pw
+
+
 def ensure_admin() -> None:
     """幂等创建/修复默认管理员账号。每次 create_app 都会调用。
 
-    * admin 不存在 → 创建并写入配置里的密码哈希；
-    * admin 已存在但密码哈希为空（老库升级场景）→ 补写默认密码；
+    * admin 不存在 → 创建并写入配置里的密码哈希（未配置密码则随机生成）；
+    * admin 已存在但密码哈希为空（老库升级场景）→ 补写初始密码；
     * 已存在且有哈希 → 不动，避免每次重启都把用户改过的密码重置掉。
       想强制重置请用脚本改 KB_ADMIN_PASSWORD 后手动更新，或删库重建。
     """
@@ -166,12 +189,12 @@ def ensure_admin() -> None:
             "role, clearance, password_hash, status, created_at) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
             (tenant, "u_admin", username, "管理员", "admin", 4,
-             hash_password(settings.admin_password), "active", now))
+             hash_password(_resolve_initial_password()), "active", now))
         return
     if not (existing.get("password_hash") or ""):
         db.execute(
             "UPDATE users SET password_hash=? WHERE id=?",
-            (hash_password(settings.admin_password), existing["id"]))
+            (hash_password(_resolve_initial_password()), existing["id"]))
 
 
 def _utcnow() -> str:
